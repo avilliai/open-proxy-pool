@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenProxyPool · 动态免费代理池</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#090c10;--surface:#10151e;--surface-2:#161d29;--border:rgba(255,255,255,.08);
+  --text:#eef2f7;--text-2:#9fb0c6;--muted:#6d7d92;--accent:#38bdf8;--green:#22c55e;--amber:#f59e0b;--red:#f43f5e;
+  --mono:"JetBrains Mono","Cascadia Code",ui-monospace,monospace;
+  --sans:"Plus Jakarta Sans","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans)}
+button,select,input{font:inherit;color:inherit;background:var(--surface-2);border:1px solid var(--border);border-radius:7px;padding:7px 12px;font-size:13px}
+button{cursor:pointer;font-weight:500;white-space:nowrap}
+button:hover:not(:disabled){border-color:rgba(255,255,255,.2)}
+button.primary{background:var(--accent);color:#04131c;border-color:transparent;font-weight:600}
+button.sm{padding:4px 9px;font-size:12px}
+header{position:sticky;top:0;z-index:20;height:58px;background:rgba(9,12,16,.86);backdrop-filter:blur(10px);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 24px;gap:12px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+.mark{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,#0ea5e9,#0284c7);display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800}
+.wrap{max-width:1320px;margin:0 auto;padding:22px 24px 48px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.kpi,.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:15px 16px}
+.kpi-label{font-size:12px;color:var(--text-2)}
+.kpi-val{font-size:24px;font-weight:700;margin-top:6px;font-variant-numeric:tabular-nums}
+.kpi-sub{font-size:12px;color:var(--muted);margin-top:4px}
+.sub-box{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.mono{font-family:var(--mono)}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11.5px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-2)}
+.pill.ok{color:#4ade80;border-color:rgba(34,197,94,.3);background:rgba(34,197,94,.1)}
+.pill.warn{color:#fbbf24;border-color:rgba(245,158,11,.3);background:rgba(245,158,11,.1)}
+.pill.bad{color:#fb7185;border-color:rgba(244,63,94,.3);background:rgba(244,63,94,.1)}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--border);margin-bottom:14px}
+.tab{background:transparent;border:none;border-bottom:2px solid transparent;border-radius:0;padding:9px 14px;color:var(--text-2);margin-bottom:-1px}
+.tab.active{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
+.pane{display:none}.pane.active{display:block}
+.table-wrap{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;padding:10px 13px;font-size:11.5px;color:var(--muted);text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:10px 13px;border-bottom:1px solid var(--border);white-space:nowrap}
+tr:last-child td{border-bottom:none}
+.code{background:#07090d;border:1px solid var(--border);border-radius:7px;padding:9px 12px;font-family:var(--mono);font-size:12px;color:#cfe7ff;flex:1;min-width:240px;overflow:auto}
+@media(max-width:900px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.wrap{padding:14px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="mark">OP</div>OpenProxyPool <span id="statePill" class="pill">加载中</span></div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <button onclick="trigger('/api/v1/recheck','已触发存量复检')">复检存量</button>
+    <button class="primary" onclick="trigger('/api/v1/harvest','已触发多源抓取')">立即抓取</button>
+    <button onclick="load()">刷新</button>
+  </div>
+</header>
+<main class="wrap">
+  <section class="kpis">
+    <div class="kpi"><div class="kpi-label">存活可用代理</div><div class="kpi-val" id="kAlive">-</div><div class="kpi-sub" id="kProto">-</div></div>
+    <div class="kpi"><div class="kpi-label">平均 HTTPS 延迟</div><div class="kpi-val" id="kLat">-</div><div class="kpi-sub" id="kDead">-</div></div>
+    <div class="kpi"><div class="kpi-label">上游代理源健康</div><div class="kpi-val" id="kSrc">-</div><div class="kpi-sub" id="kHarvest">-</div></div>
+    <div class="kpi"><div class="kpi-label">目标站点验证</div><div class="kpi-val" id="kTargets">-</div><div class="kpi-sub" id="kTargetList">通用 HTTPS 验证</div></div>
+  </section>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="sub-box">
+      <select id="fProto" onchange="load()">
+        <option value="all">全部协议</option>
+        <option value="socks5">SOCKS5</option>
+        <option value="http">HTTP</option>
+        <option value="socks4">SOCKS4</option>
+      </select>
+      <select id="fTarget" onchange="load()">
+        <option value="">通用 HTTPS（不限目标）</option>
+      </select>
+      <input id="fMaxLat" type="number" min="100" max="30000" placeholder="最大延迟 ms (如 3000)" style="width:185px" onchange="load()">
+      <div class="code" id="subUrl"></div>
+      <button class="sm primary" onclick="copySub()">复制订阅 URL</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-t="proxies" onclick="sw('proxies')">已验证代理列表</button>
+    <button class="tab" data-t="sources" onclick="sw('sources')">上游抓取源统计</button>
+  </div>
+
+  <section class="pane active" id="p-proxies">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>代理 URI</th><th>协议</th><th>出口 IP</th><th>延迟</th><th>健康评分</th><th>成功/失败</th><th>目标验证</th><th>来源</th></tr></thead>
+        <tbody id="proxyBody"><tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">正在抓取并验证免费代理，请稍候...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="pane" id="p-sources">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>来源</th><th>层级</th><th>协议</th><th>状态</th><th>拉取条数</th><th>耗时</th><th>错误</th></tr></thead>
+        <tbody id="srcBody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
+function sw(t){
+  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.t===t));
+  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='p-'+t));
+}
+function buildSubUrl(){
+  const p=new URLSearchParams();
+  if($('fProto').value!=='all') p.set('protocol',$('fProto').value);
+  if($('fTarget').value) p.set('target',$('fTarget').value);
+  if($('fMaxLat').value) p.set('max_latency',$('fMaxLat').value);
+  const qs=p.toString();
+  return location.origin+'/proxies.txt'+(qs?'?'+qs:'');
+}
+function copySub(){
+  const u=buildSubUrl();
+  navigator.clipboard.writeText(u).catch(()=>{});
+  alert('已复制订阅链接:\n'+u);
+}
+async function trigger(path,msg){
+  const r=await fetch(path,{method:'POST'});
+  if(!r.ok){alert('操作失败: '+await r.text());return;}
+  $('statePill').textContent=msg;
+  setTimeout(load,1500);
+}
+async function load(){
+  const p=new URLSearchParams({limit:'200'});
+  if($('fProto').value!=='all') p.set('protocol',$('fProto').value);
+  if($('fTarget').value) p.set('target',$('fTarget').value);
+  if($('fMaxLat').value) p.set('max_latency',$('fMaxLat').value);
+  $('subUrl').textContent=buildSubUrl();
+  const [pr,sr]=await Promise.all([fetch('/api/v1/proxies?'+p),fetch('/api/v1/sources')]);
+  const pd=await pr.json(), sd=await sr.json();
+  const st=pd.stats||{};
+  $('statePill').textContent=st.harvesting?'抓取验证中...':st.rechecking?'存量复检中...':'运行正常';
+  $('statePill').className='pill '+(st.harvesting||st.rechecking?'warn':'ok');
+  $('kAlive').textContent=`${st.alive||0} / ${st.target_pool_size||0}`;
+  const bp=st.by_protocol||{};
+  $('kProto').textContent=`SOCKS5 ${bp.socks5||0} · HTTP ${bp.http||0} · SOCKS4 ${bp.socks4||0}`;
+  $('kLat').textContent=st.avg_latency_ms?st.avg_latency_ms+' ms':'-';
+  $('kDead').textContent=`死节点冷却缓存 ${st.dead_cached||0}`;
+  $('kSrc').textContent=`${st.sources_ok||0} / ${st.sources_total||0}`;
+  $('kHarvest').textContent=st.last_harvest_at?`上次抓取 ${new Date(st.last_harvest_at*1000).toLocaleTimeString()} (${Math.round((st.last_harvest_duration_ms||0)/1000)}s)`:'等待首轮抓取';
+  const bt=st.by_target||{};
+  const tKeys=Object.keys(bt);
+  $('kTargets').textContent=tKeys.length?tKeys.map(k=>`${k}:${bt[k]}`).join(' · '):'通用';
+  $('kTargetList').textContent=tKeys.length?'已开启定制目标探活':'仅通用 HTTPS 探活';
+  const curTarget=$('fTarget').value;
+  if(tKeys.length && $('fTarget').options.length!==tKeys.length+1){
+    $('fTarget').innerHTML='<option value="">通用 HTTPS（不限目标）</option>'+tKeys.map(k=>`<option value="${esc(k)}">目标: ${esc(k)} (${bt[k]})</option>`).join('');
+    $('fTarget').value=curTarget;
+  }
+  const rows=pd.proxies||[];
+  $('proxyBody').innerHTML=rows.length?rows.map(x=>{
+    const tBadges=Object.entries(x.targets||{}).map(([k,v])=>`<span class="pill ${v.ok?'ok':'bad'}">${esc(k)} ${v.ok?(v.latency_ms+'ms'):'fail'}</span>`).join(' ');
+    return `<tr>
+      <td class="mono">${esc(x.url)}</td>
+      <td><span class="pill">${esc(x.protocol)}</span></td>
+      <td class="mono">${esc(x.exit_ip||'-')}</td>
+      <td class="mono">${x.latency_ms} ms</td>
+      <td><span class="pill ${x.score>=70?'ok':x.score>=45?'warn':'bad'}">${x.score}</span></td>
+      <td class="mono">${x.ok_count||0} / ${x.fail_count||0}</td>
+      <td>${tBadges||'<span style="color:var(--muted)">-</span>'}</td>
+      <td style="color:var(--text-2)">${esc(x.source||'-')}</td>
+    </tr>`;
+  }).join(''):'<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:30px">暂无符合筛选条件的存活代理，可点击右上角「立即抓取」</td></tr>';
+  const srcs=sd.sources||[];
+  $('srcBody').innerHTML=srcs.map(s=>`<tr>
+    <td class="mono">${esc(s.name)}</td>
+    <td>Tier ${s.tier}</td>
+    <td>${esc(s.protocol)}</td>
+    <td><span class="pill ${s.ok?'ok':'bad'}">${s.ok?'正常':'失败'}</span></td>
+    <td class="mono">${s.fetched}</td>
+    <td class="mono">${s.latency_ms} ms</td>
+    <td style="color:#fda4af">${esc(s.error||'')}</td>
+  </tr>`).join('');
+}
+load();
+setInterval(load, 8000);
+</script>
+</body>
+</html>
