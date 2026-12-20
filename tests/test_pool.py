@@ -153,9 +153,9 @@ async def test_unlimited_wave_harvest_streams_live(tmp_path, monkeypatch):
     cfg = Settings(
         data_file=tmp_path / "verified.json",
         target_pool_size=0,
-        max_pool_size=500,
+        max_pool_size=0,
         harvest_wave_size=200,
-        max_candidates_per_cycle=500,
+        max_candidates_per_cycle=0,
     )
     pool = DynamicProxyPool(cfg)
     cands = [

@@ -255,7 +255,7 @@ def _sync_verify_one(
     - SOCKS4 proxies use our zero-dependency _socks4_http_get verifier (httpx lacks SOCKS4 support).
     """
     t0 = time.perf_counter()
-    connect_t = min(2.8, http_timeout)
+    connect_t = min(2.2, http_timeout)
     if cand.protocol == "socks4":
         try:
             exit_ip = ""

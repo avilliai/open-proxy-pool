@@ -92,7 +92,7 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         target: str | None = Query(None, description="Optional configured target probe name"),
         max_latency: int | None = Query(None, ge=50, le=30000),
         min_score: float = Query(0.0, ge=0.0, le=100.0),
-        limit: int = Query(500, ge=1, le=5000),
+        limit: int = Query(0, ge=0, description="0 = return all matching proxies"),
         format: str = Query("uri", description="uri | hostport"),
     ):
         items = _pool(request).query(
@@ -115,7 +115,7 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         target: str | None = Query(None),
         max_latency: int | None = Query(None, ge=50, le=30000),
         min_score: float = Query(0.0, ge=0.0, le=100.0),
-        limit: int = Query(200, ge=1, le=5000),
+        limit: int = Query(0, ge=0, description="0 = return all matching proxies"),
     ):
         p = _pool(request)
         items = p.query(

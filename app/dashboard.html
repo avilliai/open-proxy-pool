@@ -83,8 +83,10 @@ tr:last-child td{border-bottom:none}
   </div>
 
   <div class="tabs">
-    <button class="tab active" data-t="proxies" onclick="sw('proxies')">已验证代理列表</button>
+    <button class="tab active" data-t="proxies" onclick="sw('proxies')">已验证代理列表 (<span id="tabProxyCount">0</span>)</button>
     <button class="tab" data-t="sources" onclick="sw('sources')">上游抓取源统计</button>
+    <span style="flex:1"></span>
+    <button class="sm" id="btnShowAll" style="display:none;align-self:center" onclick="toggleShowAll()">显示全部</button>
   </div>
 
   <section class="pane active" id="p-proxies">
@@ -131,8 +133,10 @@ async function trigger(path,msg){
   $('statePill').textContent=msg;
   setTimeout(load,1500);
 }
+let showAllRows=false;
+function toggleShowAll(){showAllRows=!showAllRows;load();}
 async function load(){
-  const p=new URLSearchParams({limit:'500'});
+  const p=new URLSearchParams({limit:'0'});
   if($('fProto').value!=='all') p.set('protocol',$('fProto').value);
   if($('fTarget').value) p.set('target',$('fTarget').value);
   if($('fMaxLat').value) p.set('max_latency',$('fMaxLat').value);
@@ -149,7 +153,7 @@ async function load(){
   $('statePill').className='pill '+(st.harvesting||st.rechecking?'warn':'ok');
   $('kAlive').textContent=st.target_pool_size>0?`${st.alive||0} / ${st.target_pool_size}`:`${st.alive||0}`;
   const bp=st.by_protocol||{};
-  const modeTag=st.target_pool_size>0?'':`全量收录 · `;
+  const modeTag=st.target_pool_size>0?'':`无上限全量收录 · `;
   $('kProto').textContent=`${modeTag}SOCKS5 ${bp.socks5||0} · HTTP ${bp.http||0} · SOCKS4 ${bp.socks4||0}`;
   $('kLat').textContent=st.avg_latency_ms?st.avg_latency_ms+' ms':'-';
   $('kDead').textContent=`死节点冷却缓存 ${st.dead_cached||0}`;
@@ -165,7 +169,16 @@ async function load(){
     $('fTarget').innerHTML='<option value="">通用 HTTPS（不限目标）</option>'+tKeys.map(k=>`<option value="${esc(k)}">目标: ${esc(k)} (${bt[k]})</option>`).join('');
     $('fTarget').value=curTarget;
   }
-  const rows=pd.proxies||[];
+  const allRows=pd.proxies||[];
+  $('tabProxyCount').textContent=String(allRows.length);
+  const btnAll=$('btnShowAll');
+  if(allRows.length>200){
+    btnAll.style.display='inline-block';
+    btnAll.textContent=showAllRows?`收起至前 200 条`:`展开全部 (${allRows.length} 条)`;
+  }else{
+    btnAll.style.display='none';
+  }
+  const rows=showAllRows?allRows:allRows.slice(0,200);
   $('proxyBody').innerHTML=rows.length?rows.map(x=>{
     const tBadges=Object.entries(x.targets||{}).map(([k,v])=>`<span class="pill ${v.ok?'ok':'bad'}">${esc(k)} ${v.ok?(v.latency_ms+'ms'):'fail'}</span>`).join(' ');
     return `<tr>

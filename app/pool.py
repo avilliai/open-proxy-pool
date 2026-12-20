@@ -148,13 +148,12 @@ class DynamicProxyPool:
                     self._prune_dead_cache(now)
                     exclude = set(self.proxies.keys()) | set(self.dead_until.keys())
 
-                # target_pool_size == 0 means unlimited full-harvest mode up to max_pool_size
-                hard_cap = self.settings.max_pool_size
-                target_cap = (
-                    min(hard_cap, self.settings.target_pool_size)
-                    if self.settings.target_pool_size > 0
-                    else hard_cap
-                )
+                # target_pool_size == 0 and max_pool_size == 0 means truly unlimited
+                hard_cap = self.settings.max_pool_size if self.settings.max_pool_size > 0 else 0
+                if self.settings.target_pool_size > 0:
+                    target_cap = min(hard_cap, self.settings.target_pool_size) if hard_cap > 0 else self.settings.target_pool_size
+                else:
+                    target_cap = hard_cap  # 0 = unlimited
 
                 candidates, s_stats = await fetch_all_sources(
                     extra_sources=self.settings.extra_sources,
@@ -183,7 +182,7 @@ class DynamicProxyPool:
                 for w_idx, wave in enumerate(waves, 1):
                     async with self.lock:
                         cur_alive = len(self.proxies)
-                    if cur_alive >= target_cap:
+                    if target_cap > 0 and cur_alive >= target_cap:
                         break
 
                     # Stage 1: fast async TCP pre-filter for this wave
@@ -208,7 +207,7 @@ class DynamicProxyPool:
                     })
 
                     # Stage 2: real HTTPS (+ SOCKS4) + optional target probes with live streaming commit
-                    wave_need = max(1, target_cap - cur_alive) if self.settings.target_pool_size > 0 else None
+                    wave_need = max(1, target_cap - cur_alive) if target_cap > 0 else None
                     streamed_urls: set[str] = set()
 
                     async def _on_result(res: CheckResult) -> None:
@@ -244,17 +243,18 @@ class DynamicProxyPool:
                             self._apply_check_result(res, now_wave)
                             if res.ok and not was_present:
                                 total_added += 1
-                        # Keep dead_until bounded in RAM (100k strings ~10 MB)
-                        if len(self.dead_until) > 100000:
-                            for k in list(self.dead_until.keys())[:30000]:
+                        # Keep dead_until bounded in RAM (150k strings ~15 MB)
+                        if len(self.dead_until) > 150000:
+                            for k in list(self.dead_until.keys())[:40000]:
                                 self.dead_until.pop(k, None)
-                        # Trim only if exceeding hard cap (or 1.5x finite target_pool_size)
-                        trim_cap = (
-                            min(hard_cap, int(self.settings.target_pool_size * 1.5))
-                            if self.settings.target_pool_size > 0
-                            else hard_cap
-                        )
-                        if len(self.proxies) > trim_cap:
+                        # Trim only when an explicit cap is configured (0 = unlimited)
+                        if self.settings.target_pool_size > 0:
+                            trim_cap = int(self.settings.target_pool_size * 1.5)
+                            if hard_cap > 0:
+                                trim_cap = min(hard_cap, trim_cap)
+                        else:
+                            trim_cap = hard_cap
+                        if trim_cap > 0 and len(self.proxies) > trim_cap:
                             ranked = sorted(self.proxies.values(), key=lambda x: (-x.get("score", 0), x.get("latency_ms", 99999)))
                             self.proxies = {x["url"]: x for x in ranked[:trim_cap]}
 
@@ -310,7 +310,7 @@ class DynamicProxyPool:
                     candidates,
                     http_timeout=self.settings.http_timeout,
                     target_probes=self.settings.target_probes,
-                    concurrency=min(64, self.settings.check_concurrency),
+                    concurrency=min(100, self.settings.check_concurrency),
                 )
                 now = time.time()
                 before = len(entries)
@@ -382,7 +382,7 @@ class DynamicProxyPool:
         target: str | None = None,
         max_latency: int | None = None,
         min_score: float = 0.0,
-        limit: int = 500,
+        limit: int = 0,
         exclude: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         proto_raw = (protocol or "all").strip().lower()
@@ -405,7 +405,7 @@ class DynamicProxyPool:
                 continue
             matched.append(entry)
         matched.sort(key=lambda x: (-x.get("score", 0.0), x.get("latency_ms", 999999)))
-        return matched[:max(1, min(limit, 5000))]
+        return matched if limit <= 0 else matched[:limit]
 
     async def next_proxy(
         self,
@@ -421,13 +421,14 @@ class DynamicProxyPool:
                 target=target,
                 max_latency=max_latency,
                 min_score=min_score,
-                limit=200,
+                limit=0,
                 exclude=exclude,
             )
             if not items:
                 return None
-            # Round-robin across top healthy cohort so traffic spreads evenly without hitting slow tails
-            cohort = items[:max(10, min(len(items), 50))]
+            # Rotate across top 75% healthy cohort (min 20) so large pools spread load across all good IPs
+            cohort_size = len(items) if len(items) <= 20 else max(20, int(len(items) * 0.75))
+            cohort = items[:cohort_size]
             chosen = cohort[self.rr_cursor % len(cohort)]
             self.rr_cursor = (self.rr_cursor + 1) % max(1, len(cohort))
             return dict(chosen)
