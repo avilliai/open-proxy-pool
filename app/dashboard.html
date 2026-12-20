@@ -68,6 +68,7 @@ tr:last-child td{border-bottom:none}
     <div class="sub-box">
       <select id="fProto" onchange="load()">
         <option value="all">全部协议</option>
+        <option value="http,socks5">HTTP + SOCKS5 (httpx 兼容)</option>
         <option value="socks5">SOCKS5</option>
         <option value="http">HTTP</option>
         <option value="socks4">SOCKS4</option>
@@ -131,7 +132,7 @@ async function trigger(path,msg){
   setTimeout(load,1500);
 }
 async function load(){
-  const p=new URLSearchParams({limit:'200'});
+  const p=new URLSearchParams({limit:'500'});
   if($('fProto').value!=='all') p.set('protocol',$('fProto').value);
   if($('fTarget').value) p.set('target',$('fTarget').value);
   if($('fMaxLat').value) p.set('max_latency',$('fMaxLat').value);
@@ -139,15 +140,22 @@ async function load(){
   const [pr,sr]=await Promise.all([fetch('/api/v1/proxies?'+p),fetch('/api/v1/sources')]);
   const pd=await pr.json(), sd=await sr.json();
   const st=pd.stats||{};
-  $('statePill').textContent=st.harvesting?'抓取验证中...':st.rechecking?'存量复检中...':'运行正常';
+  const hp=st.harvest_progress||{};
+  if(st.harvesting && hp.waves_total){
+    $('statePill').textContent=`波次抓取 ${hp.waves_done||0}/${hp.waves_total} · 已扫 ${hp.scanned_candidates||0}/${hp.total_candidates||0} (+${hp.newly_added||0})`;
+  }else{
+    $('statePill').textContent=st.harvesting?'拉取上游源中...':st.rechecking?'存量复检中...':'运行正常';
+  }
   $('statePill').className='pill '+(st.harvesting||st.rechecking?'warn':'ok');
-  $('kAlive').textContent=`${st.alive||0} / ${st.target_pool_size||0}`;
+  $('kAlive').textContent=st.target_pool_size>0?`${st.alive||0} / ${st.target_pool_size}`:`${st.alive||0}`;
   const bp=st.by_protocol||{};
-  $('kProto').textContent=`SOCKS5 ${bp.socks5||0} · HTTP ${bp.http||0} · SOCKS4 ${bp.socks4||0}`;
+  const modeTag=st.target_pool_size>0?'':`全量收录 · `;
+  $('kProto').textContent=`${modeTag}SOCKS5 ${bp.socks5||0} · HTTP ${bp.http||0} · SOCKS4 ${bp.socks4||0}`;
   $('kLat').textContent=st.avg_latency_ms?st.avg_latency_ms+' ms':'-';
   $('kDead').textContent=`死节点冷却缓存 ${st.dead_cached||0}`;
   $('kSrc').textContent=`${st.sources_ok||0} / ${st.sources_total||0}`;
-  $('kHarvest').textContent=st.last_harvest_at?`上次抓取 ${new Date(st.last_harvest_at*1000).toLocaleTimeString()} (${Math.round((st.last_harvest_duration_ms||0)/1000)}s)`:'等待首轮抓取';
+  const rawCnt=st.sources_total_fetched?` · 候选 ${st.sources_total_fetched}`:'';
+  $('kHarvest').textContent=st.last_harvest_at?`上次抓取 ${new Date(st.last_harvest_at*1000).toLocaleTimeString()} (${Math.round((st.last_harvest_duration_ms||0)/1000)}s)${rawCnt}`:`等待首轮抓取${rawCnt}`;
   const bt=st.by_target||{};
   const tKeys=Object.keys(bt);
   $('kTargets').textContent=tKeys.length?tKeys.map(k=>`${k}:${bt[k]}`).join(' · '):'通用';

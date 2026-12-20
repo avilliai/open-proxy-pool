@@ -125,3 +125,67 @@ async def test_api_endpoints_and_txt_subscription(tmp_path):
 
         rf = await client.post("/api/v1/feedback", json={"proxy": "socks5h://203.0.113.10:1080", "ok": True, "latency_ms": 420})
         assert rf.status_code == 200 and rf.json()["found"] is True
+
+        # Multi-protocol comma-separated query support
+        pool.proxies["socks4://203.0.113.11:4145"] = {
+            "url": "socks4://203.0.113.11:4145",
+            "protocol": "socks4",
+            "host": "203.0.113.11",
+            "port": 4145,
+            "source": "test",
+            "tier": 1,
+            "exit_ip": "203.0.113.11",
+            "latency_ms": 400,
+            "ok_count": 2,
+            "fail_count": 0,
+            "consecutive_fails": 0,
+            "score": 85.0,
+            "targets": {},
+        }
+        rm = await client.get("/proxies.txt?protocol=http,socks5")
+        assert rm.status_code == 200
+        lines = [ln for ln in rm.text.splitlines() if ln.strip()]
+        assert lines == ["socks5h://203.0.113.10:1080"]
+
+
+@pytest.mark.asyncio
+async def test_unlimited_wave_harvest_streams_live(tmp_path, monkeypatch):
+    cfg = Settings(
+        data_file=tmp_path / "verified.json",
+        target_pool_size=0,
+        max_pool_size=500,
+        harvest_wave_size=200,
+        max_candidates_per_cycle=500,
+    )
+    pool = DynamicProxyPool(cfg)
+    cands = [
+        Candidate(f"socks4://1.2.3.{i}:1080", "socks4", f"1.2.3.{i}", 1080, "s4", 2)
+        for i in range(1, 6)
+    ]
+
+    async def fake_fetch(**kwargs):
+        return cands, [{"name": "s4", "tier": 2, "protocol": "socks4", "ok": True, "fetched": 5, "latency_ms": 20, "error": ""}]
+
+    async def fake_tcp(items, **kwargs):
+        return list(items[:4])
+
+    async def fake_verify(items, on_result=None, **kwargs):
+        out = []
+        for idx, c in enumerate(items):
+            res = CheckResult(c.url, c.protocol, c.host, c.port, c.source, c.tier, idx < 3, 500 + idx * 50, c.host)
+            out.append(res)
+            if on_result is not None:
+                await on_result(res)
+        return out
+
+    monkeypatch.setattr("app.pool.fetch_all_sources", fake_fetch)
+    monkeypatch.setattr("app.pool.tcp_prefilter", fake_tcp)
+    monkeypatch.setattr(pool.checker, "verify_batch", fake_verify)
+
+    summary = await pool.harvest_once()
+    assert summary["total_alive"] == 3
+    assert summary["newly_added"] == 3
+    assert summary["tcp_passed"] == 4
+    # TCP-failed candidate (5th) and HTTP-failed candidate (4th) both enter dead_until cache
+    assert len(pool.dead_until) == 2
+    assert pool.stats()["by_protocol"] == {"socks4": 3}

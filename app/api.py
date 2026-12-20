@@ -35,6 +35,8 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -86,11 +88,11 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
     @app.get("/proxies.txt", response_class=PlainTextResponse)
     async def proxies_txt(
         request: Request,
-        protocol: str = Query("all", description="all | http | socks5 | socks4"),
+        protocol: str = Query("all", description="all | http | socks5 | socks4 | comma-separated e.g. http,socks5"),
         target: str | None = Query(None, description="Optional configured target probe name"),
         max_latency: int | None = Query(None, ge=50, le=30000),
         min_score: float = Query(0.0, ge=0.0, le=100.0),
-        limit: int = Query(100, ge=1, le=500),
+        limit: int = Query(500, ge=1, le=5000),
         format: str = Query("uri", description="uri | hostport"),
     ):
         items = _pool(request).query(
@@ -113,7 +115,7 @@ def create_app(settings: Settings | None = None, start_background: bool = True) 
         target: str | None = Query(None),
         max_latency: int | None = Query(None, ge=50, le=30000),
         min_score: float = Query(0.0, ge=0.0, le=100.0),
-        limit: int = Query(100, ge=1, le=500),
+        limit: int = Query(200, ge=1, le=5000),
     ):
         p = _pool(request)
         items = p.query(

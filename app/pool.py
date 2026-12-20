@@ -51,6 +51,7 @@ class DynamicProxyPool:
         self.last_harvest_at: float = 0.0
         self.last_harvest_duration_ms: int = 0
         self.last_harvest_summary: dict[str, Any] = {}
+        self.harvest_progress: dict[str, Any] = {}
         self.last_recheck_at: float = 0.0
         self._wake_harvest = asyncio.Event()
 
@@ -146,9 +147,15 @@ class DynamicProxyPool:
                 async with self.lock:
                     self._prune_dead_cache(now)
                     exclude = set(self.proxies.keys()) | set(self.dead_until.keys())
-                    current_count = len(self.proxies)
 
-                need = max(20, self.settings.target_pool_size - current_count)
+                # target_pool_size == 0 means unlimited full-harvest mode up to max_pool_size
+                hard_cap = self.settings.max_pool_size
+                target_cap = (
+                    min(hard_cap, self.settings.target_pool_size)
+                    if self.settings.target_pool_size > 0
+                    else hard_cap
+                )
+
                 candidates, s_stats = await fetch_all_sources(
                     extra_sources=self.settings.extra_sources,
                     max_total=self.settings.max_candidates_per_cycle,
@@ -156,49 +163,118 @@ class DynamicProxyPool:
                 )
                 self.source_stats = s_stats
 
-                # Stage 1: fast async TCP pre-filter
-                tcp_ok = await tcp_prefilter(
-                    candidates,
-                    timeout=self.settings.tcp_timeout,
-                    concurrency=self.settings.tcp_concurrency,
-                )
+                wave_size = max(200, self.settings.harvest_wave_size)
+                waves = [candidates[i:i + wave_size] for i in range(0, len(candidates), wave_size)]
+                total_tcp_ok = 0
+                total_http_checked = 0
+                total_added = 0
+                scanned_candidates = 0
 
-                # Stage 2: real HTTPS + optional target verification
-                checked = await self.checker.verify_batch(
-                    tcp_ok,
-                    http_timeout=self.settings.http_timeout,
-                    target_probes=self.settings.target_probes,
-                    concurrency=self.settings.check_concurrency,
-                    stop_after_ok=need,
-                )
+                self.harvest_progress = {
+                    "waves_total": len(waves),
+                    "waves_done": 0,
+                    "total_candidates": len(candidates),
+                    "scanned_candidates": 0,
+                    "tcp_passed": 0,
+                    "http_checked": 0,
+                    "newly_added": 0,
+                }
+
+                for w_idx, wave in enumerate(waves, 1):
+                    async with self.lock:
+                        cur_alive = len(self.proxies)
+                    if cur_alive >= target_cap:
+                        break
+
+                    # Stage 1: fast async TCP pre-filter for this wave
+                    tcp_ok = await tcp_prefilter(
+                        wave,
+                        timeout=self.settings.tcp_timeout,
+                        concurrency=self.settings.tcp_concurrency,
+                    )
+                    tcp_ok_urls = {c.url for c in tcp_ok}
+                    scanned_candidates += len(wave)
+                    total_tcp_ok += len(tcp_ok)
+                    dead_exp = time.time() + self.settings.dead_cache_minutes * 60.0
+                    async with self.lock:
+                        for c in wave:
+                            if c.url not in tcp_ok_urls and c.url not in self.proxies:
+                                self.dead_until[c.url] = dead_exp
+
+                    self.harvest_progress.update({
+                        "waves_done": w_idx - 1,
+                        "scanned_candidates": scanned_candidates,
+                        "tcp_passed": total_tcp_ok,
+                    })
+
+                    # Stage 2: real HTTPS (+ SOCKS4) + optional target probes with live streaming commit
+                    wave_need = max(1, target_cap - cur_alive) if self.settings.target_pool_size > 0 else None
+                    streamed_urls: set[str] = set()
+
+                    async def _on_result(res: CheckResult) -> None:
+                        nonlocal total_http_checked, total_added
+                        streamed_urls.add(res.url)
+                        total_http_checked += 1
+                        ts = time.time()
+                        async with self.lock:
+                            was_present = res.url in self.proxies
+                            self._apply_check_result(res, ts)
+                            if res.ok and not was_present:
+                                total_added += 1
+                        self.harvest_progress["http_checked"] = total_http_checked
+                        self.harvest_progress["newly_added"] = total_added
+
+                    checked = await self.checker.verify_batch(
+                        tcp_ok,
+                        http_timeout=self.settings.http_timeout,
+                        target_probes=self.settings.target_probes,
+                        concurrency=self.settings.check_concurrency,
+                        stop_after_ok=wave_need,
+                        on_result=_on_result,
+                    )
+
+                    # Apply any results not already streamed (e.g. unit-test mocks that return results directly)
+                    now_wave = time.time()
+                    async with self.lock:
+                        for res in checked:
+                            if res.url in streamed_urls:
+                                continue
+                            total_http_checked += 1
+                            was_present = res.url in self.proxies
+                            self._apply_check_result(res, now_wave)
+                            if res.ok and not was_present:
+                                total_added += 1
+                        # Keep dead_until bounded in RAM (100k strings ~10 MB)
+                        if len(self.dead_until) > 100000:
+                            for k in list(self.dead_until.keys())[:30000]:
+                                self.dead_until.pop(k, None)
+                        # Trim only if exceeding hard cap (or 1.5x finite target_pool_size)
+                        trim_cap = (
+                            min(hard_cap, int(self.settings.target_pool_size * 1.5))
+                            if self.settings.target_pool_size > 0
+                            else hard_cap
+                        )
+                        if len(self.proxies) > trim_cap:
+                            ranked = sorted(self.proxies.values(), key=lambda x: (-x.get("score", 0), x.get("latency_ms", 99999)))
+                            self.proxies = {x["url"]: x for x in ranked[:trim_cap]}
+
+                    self.harvest_progress.update({
+                        "waves_done": w_idx,
+                        "http_checked": total_http_checked,
+                        "newly_added": total_added,
+                    })
+                    await self.save()
 
                 now_end = time.time()
-                added = 0
-                async with self.lock:
-                    for res in checked:
-                        was_present = res.url in self.proxies
-                        self._apply_check_result(res, now_end)
-                        if res.ok and not was_present:
-                            added += 1
-                    # Keep dead_until bounded in RAM
-                    if len(self.dead_until) > 25000:
-                        for k in list(self.dead_until.keys())[:10000]:
-                            self.dead_until.pop(k, None)
-                    # Trim pool to target_pool_size * 1.5 keeping highest-scored entries
-                    cap = int(self.settings.target_pool_size * 1.5)
-                    if len(self.proxies) > cap:
-                        ranked = sorted(self.proxies.values(), key=lambda x: (-x.get("score", 0), x.get("latency_ms", 99999)))
-                        self.proxies = {x["url"]: x for x in ranked[:cap]}
-
-                await self.save()
                 dur_ms = round((time.perf_counter() - started) * 1000)
                 self.last_harvest_at = now_end
                 self.last_harvest_duration_ms = dur_ms
                 self.last_harvest_summary = {
                     "fetched_candidates": len(candidates),
-                    "tcp_passed": len(tcp_ok),
-                    "http_checked": len(checked),
-                    "newly_added": added,
+                    "scanned_candidates": scanned_candidates,
+                    "tcp_passed": total_tcp_ok,
+                    "http_checked": total_http_checked,
+                    "newly_added": total_added,
                     "total_alive": len(self.proxies),
                     "duration_ms": dur_ms,
                 }
@@ -206,6 +282,7 @@ class DynamicProxyPool:
                 return self.last_harvest_summary
             finally:
                 self.harvesting = False
+                self.harvest_progress = {}
 
     async def recheck_once(self) -> dict[str, Any]:
         if self.recheck_lock.locked():
@@ -233,7 +310,7 @@ class DynamicProxyPool:
                     candidates,
                     http_timeout=self.settings.http_timeout,
                     target_probes=self.settings.target_probes,
-                    concurrency=min(16, self.settings.check_concurrency),
+                    concurrency=min(64, self.settings.check_concurrency),
                 )
                 now = time.time()
                 before = len(entries)
@@ -305,17 +382,18 @@ class DynamicProxyPool:
         target: str | None = None,
         max_latency: int | None = None,
         min_score: float = 0.0,
-        limit: int = 100,
+        limit: int = 500,
         exclude: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        proto_f = (protocol or "all").strip().lower()
+        proto_raw = (protocol or "all").strip().lower()
+        proto_set = None if proto_raw in ("", "all", "*") else {p.strip() for p in proto_raw.split(",") if p.strip()}
         target_f = (target or "").strip().lower()
         excl = exclude or set()
         matched = []
         for entry in self.proxies.values():
             if entry["url"] in excl:
                 continue
-            if proto_f != "all" and entry.get("protocol") != proto_f:
+            if proto_set is not None and entry.get("protocol") not in proto_set:
                 continue
             if target_f:
                 tinfo = (entry.get("targets") or {}).get(target_f)
@@ -327,7 +405,7 @@ class DynamicProxyPool:
                 continue
             matched.append(entry)
         matched.sort(key=lambda x: (-x.get("score", 0.0), x.get("latency_ms", 999999)))
-        return matched[:max(1, min(limit, 500))]
+        return matched[:max(1, min(limit, 5000))]
 
     async def next_proxy(
         self,
@@ -368,6 +446,7 @@ class DynamicProxyPool:
         return {
             "alive": len(entries),
             "target_pool_size": self.settings.target_pool_size,
+            "max_pool_size": self.settings.max_pool_size,
             "min_alive_proxies": self.settings.min_alive_proxies,
             "dead_cached": len(self.dead_until),
             "avg_latency_ms": avg_lat,
@@ -375,6 +454,7 @@ class DynamicProxyPool:
             "by_target": by_target,
             "configured_targets": list(self.settings.target_probes.keys()),
             "harvesting": self.harvesting,
+            "harvest_progress": self.harvest_progress,
             "rechecking": self.rechecking,
             "last_harvest_at": self.last_harvest_at,
             "last_harvest_duration_ms": self.last_harvest_duration_ms,
@@ -382,12 +462,14 @@ class DynamicProxyPool:
             "last_recheck_at": self.last_recheck_at,
             "sources_total": len(self.source_stats),
             "sources_ok": sum(1 for s in self.source_stats if s.get("ok")),
+            "sources_total_fetched": sum(int(s.get("fetched", 0)) for s in self.source_stats),
         }
 
     async def harvest_loop(self) -> None:
-        # Initial harvest shortly after startup if pool isn't already full from disk cache
+        # Initial harvest shortly after startup if pool is unlimited or below target
         await asyncio.sleep(1)
-        if len(self.proxies) < self.settings.target_pool_size:
+        need_initial = self.settings.target_pool_size == 0 or len(self.proxies) < self.settings.target_pool_size
+        if need_initial:
             try:
                 await self.harvest_once()
             except Exception as exc:

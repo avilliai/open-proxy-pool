@@ -8,14 +8,15 @@
   - Tier 1 高信号源：`proxifly/free-proxy-list`、`roosterkid/openproxylist`、`monosans/proxy-list`、`vakhov/fresh-proxy-list`、`MuRongPIG/Proxy-Master`、`Zaeem20/FREE_PROXIES_LIST`、`proxyscrape.com` (v4 API)、`proxycompass.com`
   - Tier 2 大规模聚合源：`TheSpeedX/PROXY-List`、`hookzof/socks5_list`、`dpangestuw/Free-Proxy`、`komutan234/Proxy-List-Free`、`ErcinDedeoglu/proxies`、`gfpcom/free-proxy-list`、`sunny9577/proxy-scraper`
   - 支持 `EXTRA_SOURCE_URLS` 扩展自定义源，超大文件流式截断采样，低内存占用（适配 1 GB VPS）。
-- **两阶段高吞吐验证**：
-  - Stage 1：200 并发异步 TCP 端口预筛（1.5s 超时），毫秒级剔除 85%+ 死节点；同时拒绝环回/内网/保留 IP 段防止 SSRF。
-  - Stage 2：线程池同步 `httpx` 验证真实 HTTPS 隧道能力、提取真实出口 IP 与延迟，并支持通过 `TARGET_PROBES` 配置任意目标站点的专属可达性探活（如 `TARGET_PROBES=myapi=https://example.com/health`）。
+- **两阶段高吞吐波次验证（支持全量无上限模式）**：
+  - Stage 1：400 并发异步 TCP 端口预筛（1.2s 超时），毫秒级剔除 75%+ 死节点；同时拒绝环回/内网/保留 IP 段防止 SSRF。
+  - Stage 2：100 并发有界线程池同步验证真实 HTTPS 隧道能力与出口 IP（HTTP / SOCKS5 走 `httpx.Client`，SOCKS4 内置零依赖纯 Python TLS 校验器，防慢速蜜罐硬超时），支持通过 `TARGET_PROBES` 配置任意目标站点的专属可达性探活（如 `TARGET_PROBES=myapi=https://example.com/health`）。
+  - **波次流式入池**：默认 `TARGET_POOL_SIZE=0`（全量收录模式，上限 `MAX_POOL_SIZE=5000`），按 2500/波分批扫描多达 25,000+ 去重候选，节点通过即刻实时入池并落盘，Tier 1 高信号源与 Tier 2 聚合源按 2:1 加权交错采样不饿死。
 - **自适应评分与动态淘汰**：
   - 综合成功率、EMA 延迟、连续成功/失败次数计算 `0–100` 健康评分；支持下游调用 `POST /api/v1/feedback` 实时上报成败并自动淘汰失效节点；存活数低于 `MIN_ALIVE_PROXIES` 时自动唤醒提前补抓。
 - **开箱即用订阅接口与控制台**：
   - `GET /`：实时状态 Web 控制台
-  - `GET /proxies.txt?protocol=all&target=&max_latency=3000&limit=100`：纯文本代理订阅（可直接对接任意代理池客户端）
+  - `GET /proxies.txt?protocol=all&target=&max_latency=3000&limit=500`：纯文本代理订阅（支持多协议逗号过滤，如 `protocol=http,socks5`）
   - `GET /api/v1/proxies`：结构化 JSON 列表（按健康分和延迟排序）
   - `GET /api/v1/proxy/next?protocol=all&target=&exclude=`：动态轮询取单个可用代理
   - `POST /api/v1/feedback`：下游成功/失败反馈接口

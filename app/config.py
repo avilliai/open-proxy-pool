@@ -52,39 +52,46 @@ class Settings:
     api_key: str = ""
     admin_key: str = ""
     data_file: Path = ROOT / "data" / "verified_proxies.json"
-    target_pool_size: int = 120
-    min_alive_proxies: int = 30
-    max_candidates_per_cycle: int = 1800
+    # 0 means unlimited full-harvest mode (bounded only by max_pool_size for RAM safety)
+    target_pool_size: int = 0
+    max_pool_size: int = 5000
+    min_alive_proxies: int = 50
+    max_candidates_per_cycle: int = 25000
+    harvest_wave_size: int = 2500
     harvest_interval_minutes: float = 15.0
-    recheck_interval_minutes: float = 5.0
-    tcp_timeout: float = 1.5
-    tcp_concurrency: int = 200
-    http_timeout: float = 6.0
-    check_concurrency: int = 32
-    max_consecutive_fails: int = 2
-    dead_cache_minutes: float = 30.0
+    recheck_interval_minutes: float = 8.0
+    tcp_timeout: float = 1.2
+    tcp_concurrency: int = 400
+    http_timeout: float = 4.0
+    check_concurrency: int = 100
+    max_consecutive_fails: int = 3
+    dead_cache_minutes: float = 45.0
     target_probes: dict[str, str] = field(default_factory=dict)
     extra_sources: list[tuple[str, str]] = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> "Settings":
+        raw_target = int(os.getenv("TARGET_POOL_SIZE", "0"))
+        target_pool_size = 0 if raw_target <= 0 else max(10, raw_target)
         return cls(
             host=os.getenv("HOST", "0.0.0.0"),
             port=int(os.getenv("PORT", "8088")),
             api_key=os.getenv("API_KEY", "").strip(),
             admin_key=os.getenv("ADMIN_KEY", "").strip(),
             data_file=resolve_path(os.getenv("DATA_FILE", "data/verified_proxies.json")),
-            target_pool_size=max(10, int(os.getenv("TARGET_POOL_SIZE", "120"))),
-            min_alive_proxies=max(5, int(os.getenv("MIN_ALIVE_PROXIES", "30"))),
-            max_candidates_per_cycle=max(100, int(os.getenv("MAX_CANDIDATES_PER_CYCLE", "1800"))),
+            target_pool_size=target_pool_size,
+            max_pool_size=max(100, int(os.getenv("MAX_POOL_SIZE", "5000"))),
+            min_alive_proxies=max(5, int(os.getenv("MIN_ALIVE_PROXIES", "50"))),
+            max_candidates_per_cycle=max(100, int(os.getenv("MAX_CANDIDATES_PER_CYCLE", "25000"))),
+            harvest_wave_size=max(200, int(os.getenv("HARVEST_WAVE_SIZE", "2500"))),
             harvest_interval_minutes=max(1.0, float(os.getenv("HARVEST_INTERVAL_MINUTES", "15"))),
-            recheck_interval_minutes=max(1.0, float(os.getenv("RECHECK_INTERVAL_MINUTES", "5"))),
-            tcp_timeout=max(0.5, float(os.getenv("TCP_TIMEOUT", "1.5"))),
-            tcp_concurrency=max(10, int(os.getenv("TCP_CONCURRENCY", "200"))),
-            http_timeout=max(2.0, float(os.getenv("HTTP_TIMEOUT", "6.0"))),
-            check_concurrency=max(4, int(os.getenv("CHECK_CONCURRENCY", "32"))),
-            max_consecutive_fails=max(1, int(os.getenv("MAX_CONSECUTIVE_FAILS", "2"))),
-            dead_cache_minutes=max(5.0, float(os.getenv("DEAD_CACHE_MINUTES", "30"))),
+            recheck_interval_minutes=max(1.0, float(os.getenv("RECHECK_INTERVAL_MINUTES", "8"))),
+            tcp_timeout=max(0.4, float(os.getenv("TCP_TIMEOUT", "1.2"))),
+            tcp_concurrency=max(10, int(os.getenv("TCP_CONCURRENCY", "400"))),
+            http_timeout=max(2.0, float(os.getenv("HTTP_TIMEOUT", "4.0"))),
+            check_concurrency=max(4, int(os.getenv("CHECK_CONCURRENCY", "100"))),
+            max_consecutive_fails=max(1, int(os.getenv("MAX_CONSECUTIVE_FAILS", "3"))),
+            dead_cache_minutes=max(5.0, float(os.getenv("DEAD_CACHE_MINUTES", "45"))),
             target_probes=parse_target_probes(os.getenv("TARGET_PROBES", "")),
             extra_sources=parse_extra_sources(os.getenv("EXTRA_SOURCE_URLS", "")),
         )
